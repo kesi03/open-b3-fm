@@ -67,6 +67,9 @@ enum {
   P_MIX3_LEVEL, P_MIX3_PAN, P_MIX3_MUTE, P_MIX3_SOLO, P_MIX3_ARM,
   P_MIX4_LEVEL, P_MIX4_PAN, P_MIX4_MUTE, P_MIX4_SOLO, P_MIX4_ARM,
   P_MIX_SELECT,
+
+  /* Appended after the mixer so automation indices stay stable. */
+  P_JOY_LESLIE,
   P_COUNT
 };
 
@@ -287,7 +290,8 @@ static const vibe_param PARAMS[P_COUNT] = {
   PA("mix_4_mute", "DRUM MUTE", 0.f, 1.f, 0.f, "", 2, CH_OFF_ON),
   PA("mix_4_solo", "DRUM SOLO", 0.f, 1.f, 0.f, "", 2, CH_OFF_ON),
   PA("mix_4_arm", "DRUM ARM", 0.f, 1.f, 0.f, "", 2, CH_OFF_ON),
-  PA("mix_select", "Slot", 1.f, 4.f, 1.f, "", MIX_SLOTS, CH_MIX_SLOT)
+  PA("mix_select", "Slot", 1.f, 4.f, 1.f, "", MIX_SLOTS, CH_MIX_SLOT),
+  PA("joystick_leslie", "Joy Leslie", 0.f, 1.f, 1.f, "", 0, 0)
 };
 #undef PA
 
@@ -313,7 +317,8 @@ static const char *const GROUPS[P_COUNT] = {
   "F · MIX SWITCHES",
   "F · MIX LEVELS", "F · MIX LEVELS", "F · MIX SWITCHES", "F · MIX SWITCHES",
   "F · MIX SWITCHES",
-  "F · MIX SELECT"
+  "F · MIX SELECT",
+  "D · FX"
 };
 
 typedef char groups_must_match[
@@ -324,7 +329,7 @@ static const vibe_card CARDS[] = {
   { "TONE", 4, "Swell and overall output level" },
   { "DRAWBARS", 6, "Upper, lower and pedal drawbars (0 - 8)" },
   { "VIB PERC", 4, "Scanner vibrato, chorus and percussion" },
-  { "FX", 4, "Preamp, reverb and rotary speaker" },
+  { "FX", 5, "Preamp, reverb, rotary speaker and joystick Leslie amount" },
   { "RHYTHM", 6, "Pads 1-8 start grooves; pads 9-16 play chord stabs" },
   { "MIX LEVELS", 8, "Four slot faders and pans: upper, lower, pedal, drums" },
   { "MIX SWITCHES", 12, "Mute, solo and arm for each of the four slots" },
@@ -354,6 +359,7 @@ static int g_last_chord = -1;
 static int g_shift = 0;
 static int g_applying_preset = 0;
 static int g_mirror_drum = 0;
+static float g_joy_depth = 1.0f; /* last CC 1/2 value; 1 until the joystick moves */
 static unsigned int g_draw_tick = 0;
 
 static void apply_preset(int idx);
@@ -361,7 +367,7 @@ static void apply_preset(int idx);
 /* ------------------------------------------------------------ command ring */
 enum {
   CMD_NOTE_ON = 1, CMD_NOTE_OFF, CMD_DRAWBAR, CMD_PARAM,
-  CMD_PANIC, CMD_RHYTHM, CMD_RUN, CMD_STAB
+  CMD_PANIC, CMD_RHYTHM, CMD_RUN, CMD_STAB, CMD_JOY
 };
 
 typedef struct {
@@ -397,11 +403,21 @@ static float g_bufD0[BUFFER_SIZE_SAMPLES];
 static float g_bufD1[BUFFER_SIZE_SAMPLES];
 static float g_bufL0[BUFFER_SIZE_SAMPLES];
 static float g_bufL1[BUFFER_SIZE_SAMPLES];
+static float g_bufDry[BUFFER_SIZE_SAMPLES]; /* reverb out before the Leslie */
 static int g_buf_off = BUFFER_SIZE_SAMPLES;
 
 static float g_audio_sr = 48000.0f;
 static float g_audio_master = 1.0f;
 static b3_drum_ctrl g_audio_drums = { 0.55f, 1.0f, 1.0f, 0.08f, 0.5f, 0.0f };
+
+/* CC 1/2 (joystick / mod wheel) fades between the dry reverb output and the
+ * Beatrix whirl. The Joy Leslie parameter is the ceiling; the fade is
+ * smoothed inside the audio flow to avoid zipper noise. */
+static float g_audio_joy_depth = 1.0f;
+static float g_audio_joy_amount = 1.0f;
+static float g_audio_leslie_target = 1.0f;
+static float g_audio_leslie_mix = 1.0f;
+static float g_leslie_coef = 0.0f;
 
 /* SDK 11 mixer state, mirrored from the control flow through CMD_PARAM.
  * Slots 0..2 are the three organ manuals, slot 3 is the drum bus. */
@@ -480,6 +496,12 @@ static void apply_mixer(void)
   g_audio_drums.pan  = vd_clamp(g_mix_pan[3], -1.0f, 1.0f);
 }
 
+static void update_leslie_target(void)
+{
+  g_audio_leslie_target =
+    vd_clamp(g_audio_joy_depth * g_audio_joy_amount, 0.0f, 1.0f);
+}
+
 static void audio_apply_param(int idx, float v)
 {
   if (!g_inst.synth) return;
@@ -525,6 +547,10 @@ static void audio_apply_param(int idx, float v)
     break;
   case P_ROTARY:
     if (g_inst.whirl) setRevSelect(g_inst.whirl, rotary_value((int)v));
+    break;
+  case P_JOY_LESLIE:
+    g_audio_joy_amount = vd_clamp(v, 0.0f, 1.0f);
+    update_leslie_target();
     break;
   case P_RHYTHM:
     g_audio_pattern = (int)v & 7;
@@ -602,6 +628,12 @@ static void audio_engine_init(float sr)
   initPreamp(g_inst.preamp, 0);
   initReverb(g_inst.reverb, 0, SampleRateD);
   initWhirl(g_inst.whirl, 0, SampleRateD);
+
+  g_audio_joy_depth = 1.0f;
+  g_audio_joy_amount = 1.0f;
+  g_audio_leslie_target = 1.0f;
+  g_audio_leslie_mix = 1.0f;
+  g_leslie_coef = vd_coef(0.02f, sr);
 
   setDrawBars(&g_inst, UPPER_MANUAL, defaultPresetUpperManual);
   setDrawBars(&g_inst, LOWER_MANUAL, defaultPresetLowerManual);
@@ -872,6 +904,10 @@ static void process_commands(void)
         }
       }
       break;
+    case CMD_JOY:
+      g_audio_joy_depth = vd_clamp(cmd.f, 0.0f, 1.0f);
+      update_leslie_target();
+      break;
     default:
       break;
     }
@@ -947,6 +983,7 @@ static void render_engine_block(void)
   oscGenerateFragment(g_inst.synth, g_bufA, BUFFER_SIZE_SAMPLES);
   preamp(g_inst.preamp, g_bufA, g_bufB, BUFFER_SIZE_SAMPLES);
   reverb(g_inst.reverb, g_bufB, g_bufC, BUFFER_SIZE_SAMPLES);
+  memcpy(g_bufDry, g_bufC, sizeof(g_bufDry));
   whirlProc3(g_inst.whirl, g_bufC,
              g_bufL0, g_bufL1, g_bufD0, g_bufD1, BUFFER_SIZE_SAMPLES);
 }
@@ -1129,12 +1166,19 @@ static void draw_page_fx(void)
   panel(10, 58, 220, 120, "PREAMP");
   draw_toggle(24, 88, 192, P_CLEAN, "CLEAN MODE");
   draw_param(24, 126, 192, P_DRIVE);
-  panel(240, 58, 230, 120, "SPACE · OUTPUT");
-  draw_param(254, 88, 96, P_REVERB);
-  draw_param(356, 88, 100, P_OUTPUT);
-  draw_param(254, 126, 96, P_ROTARY);
-  draw_param(356, 126, 100, P_MASTER);
-  panel(10, 186, 460, 86, "MIXER · FOUR LEVELS");
+  panel(240, 58, 230, 132, "SPACE · OUTPUT");
+  draw_param(254, 84, 96, P_REVERB);
+  draw_param(356, 84, 100, P_OUTPUT);
+  draw_param(254, 120, 96, P_ROTARY);
+  draw_param(356, 120, 100, P_MASTER);
+  draw_param(254, 152, 202, P_JOY_LESLIE);
+  {
+    float joy = vd_clamp(g_joy_depth * g_p[P_JOY_LESLIE], 0.0f, 1.0f);
+    vg_text("CC1/2 JOY", 254, 181, VG_SMALL, COL_DIM, VG_LEFT);
+    vg_rect(330, 183, 126, 4, COL_BG);
+    vg_rect(330, 183, (int)(126.0f * joy), 4, COL_PURPLE);
+  }
+  panel(10, 190, 460, 82, "MIXER · FOUR LEVELS");
   draw_param(24, 210, 96, MIX_LEVEL(0));
   draw_param(136, 210, 96, MIX_LEVEL(1));
   draw_param(248, 210, 96, MIX_LEVEL(2));
@@ -1243,6 +1287,7 @@ static const char *const HELP_ROWS[] = {
   "F1-F6", "open the six pages",
   "K1-K6", "SOUND, LOWER, VIB, FX, RHY, SEQ",
   "FX PAGE", "four mixer slots: upper, lower, pedal, drums",
+  "JOYSTICK", "map a joystick / mod wheel to CC1 or CC2 for Leslie amount",
   "PLAY / STOP", "runs drums only after you have opted in",
   "REC", "all notes off, reset stabs and drums",
   "HOME", "this overview; RETURN closes it",
@@ -1267,7 +1312,7 @@ void vibe_on_init(float sample_rate)
   for (i = 0; i < 16; i++)
     for (n = 0; n < 128; n++) g_held[i][n] = -1;
 
-  n = vibe_store_read("b3-state", g_p, (int)sizeof(g_p));
+  n = vibe_store_read("open-b3-state", g_p, (int)sizeof(g_p));
   if (n == (int)sizeof(g_p)) {
     for (i = 0; i < 9; i++) {
       g_db[0][i] = (unsigned char)g_p[P_U1 + i];
@@ -1278,6 +1323,7 @@ void vibe_on_init(float sample_rate)
   /* Drums are never inherited from saved state or a host transport. */
   g_p[P_RUN] = 0.0f;
   g_p[P_MIX4_LEVEL] = g_p[P_DRUM_LEVEL];
+  g_joy_depth = 1.0f;
 
   vibe_params(PARAMS, P_COUNT);
   vibe_param_groups(GROUPS);
@@ -1305,6 +1351,7 @@ void vibe_on_init(float sample_rate)
   vibe_param_help(P_MIX3_LEVEL, "Organ 3 (pedal board) fader in the four-slot mixer");
   vibe_param_help(P_MIX4_LEVEL, "Drums fader; mirrors the legacy drum_level parameter");
   vibe_param_help(MIX_LAST, "Choose the slot edited by a mixer controller");
+  vibe_param_help(P_JOY_LESLIE, "CC1 / CC2 joystick sets Leslie wet amount; this is its maximum.");
 
   vibe_notes(VIBE_NOTES);
   vf_mode(VF_ALWAYS);
@@ -1469,6 +1516,10 @@ void vibe_on_event(const vibe_event *e)
       float v = (float)e->midi[2] / 127.0f;
       if (cc == 7) set_param(P_MASTER, v * 2.0f, 1);
       else if (cc == 11) set_param(P_SWELL, v * 1.5f, 1);
+      else if (cc == 1 || cc == 2) {
+        g_joy_depth = v;
+        push_cmd(CMD_JOY, 0, 0, 0, v);
+      }
       else if (cc == 62) toggle_param(P_ROTARY);
     }
     break;
@@ -1487,7 +1538,7 @@ void vibe_on_event(const vibe_event *e)
     break;
 
   case VIBE_EV_SAVE:
-    vibe_store_write("b3-state", g_p, (int)sizeof(g_p));
+    vibe_store_write("open-b3-state", g_p, (int)sizeof(g_p));
     break;
 
   default:
@@ -1514,13 +1565,17 @@ void vibe_on_audio(const float *in, float *out_l, float *out_r, int frames)
   b3_drums_render(drums_l, drums_r, frames, &g_audio_drums);
 
   for (i = 0; i < frames; i++) {
-    float l, r;
+    float l, r, mix, dry;
     if (g_buf_off >= BUFFER_SIZE_SAMPLES) {
       render_engine_block();
       g_buf_off = 0;
     }
-    l = g_bufL0[g_buf_off] * g_audio_master + drums_l[i];
-    r = g_bufL1[g_buf_off] * g_audio_master + drums_r[i];
+    g_audio_leslie_mix +=
+      (g_audio_leslie_target - g_audio_leslie_mix) * g_leslie_coef;
+    mix = vd_clamp(g_audio_leslie_mix, 0.0f, 1.0f);
+    dry = g_bufDry[g_buf_off];
+    l = ((1.0f - mix) * dry + mix * g_bufL0[g_buf_off]) * g_audio_master + drums_l[i];
+    r = ((1.0f - mix) * dry + mix * g_bufL1[g_buf_off]) * g_audio_master + drums_r[i];
     g_buf_off++;
     if (!(l > -1e30f && l < 1e30f)) l = 0.0f;
     if (!(r > -1e30f && r < 1e30f)) r = 0.0f;

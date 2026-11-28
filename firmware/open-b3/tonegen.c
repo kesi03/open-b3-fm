@@ -1330,8 +1330,8 @@ static void
 initOscillators (struct b_tonegen* t, int variant, double precision)
 {
 	int                 i;
-	double              baseTuning;
-	int                 nofOscillators;
+	double              baseTuning = t->tuning / 8.0;
+	int                 nofOscillators = 91;
 	int                 tuningOsc = 10;
 	struct _oscillator* osp;
 	double              harmonicsList[MAX_PARTIALS];

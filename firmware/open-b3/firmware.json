@@ -1,0 +1,9 @@
+{
+  "id": "open-b3",
+  "name": "open-b3",
+  "version": "0.4.0",
+  "author": "keste",
+  "description": "Tonewheel B3 organ from OpenB3/setBfree Beatrix: joystick-controlled Leslie depth, opt-in drums, four-slot mixer, chord stabs and 24 classic presets.",
+  "license": "AGPL-3.0-or-later; Beatrix/setBfree GPL-2.0-or-later",
+  "protocol": 7
+}

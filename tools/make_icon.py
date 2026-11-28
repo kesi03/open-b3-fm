@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Draw the OPEN B3 tile as a 960x540 PNG using only the Python stdlib.
+"""Draw the open-b3 tile as a 960x540 PNG using only the Python stdlib.
 
 Run from the repository root:  python tools/make_icon.py
-Writes firmware/b3/icon.png. The motif is a Leslie speaker: two rotor horns
+Writes firmware/open-b3/icon.png. The motif is a Leslie speaker: two rotor horns
 above a vented cabinet, in the firmware's purple palette.
 """
 
@@ -193,7 +193,7 @@ def main():
 
     small = downsample(px)
     rows = [small[y * W * 3:(y + 1) * W * 3] for y in range(H)]
-    out = Path(__file__).resolve().parent.parent / 'firmware' / 'b3' / 'icon.png'
+    out = Path(__file__).resolve().parent.parent / 'firmware' / 'open-b3' / 'icon.png'
     out.write_bytes(png(rows))
     print(f'wrote {out} ({out.stat().st_size} bytes)')
 
