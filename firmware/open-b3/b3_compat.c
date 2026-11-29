@@ -90,6 +90,7 @@ int snprintf(char *buf, size_t n, const char *fmt, ...) { (void)buf; (void)n; (v
 int sscanf(const char *buf, const char *fmt, ...) { (void)buf; (void)fmt; return 0; }
 int fflush(FILE *f) { (void)f; return 0; }
 void perror(const char *s) { (void)s; }
+size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *f) { (void)ptr; (void)f; return size * nmemb; }
 
 /* ----------------------------------------------------------------------- rand */
 static unsigned int b3_rng = 0x13579BDFu;
@@ -175,6 +176,7 @@ double pow(double a, double b)
 }
 
 double sqrt(double x) { return __builtin_sqrt(x); }
+double ldexp(double x, int e) { return x * b3_exp2_d((double)e); }
 double fabs(double x) { return x < 0 ? -x : x; }
 double floor(double x) { return b3_floor_d(x); }
 double ceil(double x) { return -b3_floor_d(-x); }
@@ -207,13 +209,13 @@ float log10f(float x) { return vd_log2(x) * 0.3010299956639812f; }
 float powf(float a, float b) { return vd_pow(a, b); }
 float sqrtf(float x) { return vd_sqrt(x); }
 float fabsf(float x) { return x < 0 ? -x : x; }
-float floorf(float x) { return (float)floor((double)x); }
-float ceilf(float x) { return (float)ceil((double)x); }
-float rintf(float x) { return (float)rint((double)x); }
-float roundf(float x) { return (float)round((double)x); }
-float truncf(float x) { return (float)trunc((double)x); }
-float fmodf(float x, float y) { return (float)fmod((double)x, (double)y); }
-float remainderf(float x, float y) { return (float)remainder((double)x, (double)y); }
+float floorf(float x) { return (float)b3_floor_d((double)x); }
+float ceilf(float x) { return (float)(-b3_floor_d(-(double)x)); }
+float rintf(float x) { double d=(double)x; double f=b3_floor_d(d); double r=d-f; return (float)((r>0.5||(r==0.5&&f-2.0*b3_floor_d(f/2.0)!=0.0))?f+1.0:f); }
+float roundf(float x) { double d=(double)x; double f=b3_floor_d(d); return (float)(d-f>=0.5?f+1.0:f); }
+float truncf(float x) { return x < 0 ? ceilf(x) : floorf(x); }
+float fmodf(float x, float y) { if (y==0.0f) return 0.0f; double dx=(double)x, dy=(double)y; double q=(double)(long long)(dx/dy); return (float)(dx-q*dy); }
+float remainderf(float x, float y) { if (y==0.0f) return 0.0f; double dx=(double)x, dy=(double)y; double q=rint((double)(dx/dy)); return (float)(dx-q*dy); }
 
 /* ------------------------------------------- engine glue (no config/MIDI files) */
 int getConfigParameter_d(const char *par, ConfigContext *cfg, double *dp) { (void)par; (void)cfg; (void)dp; return 0; }

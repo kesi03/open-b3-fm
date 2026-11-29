@@ -1,0 +1,11 @@
+{
+  "what": "A tonewheel Hammond B3 for VIBE FM: three drawbar manuals, scanner vibrato and chorus, key-click percussion, driven preamp, algorithmic reverb, a dual-rotor Leslie, 24 presets, a mixer and opt-in grooves.",
+  "author": "Kester Simm",
+  "kinds": [
+    "synth"
+  ],
+  "cheat": "https://github.com/kesi03/open-b3-fm/blob/main/open-b3.cheat.html",
+  "image": "docs/card.png",
+  "color": "#D7A86E",
+  "sounds": "none - all synthesised: 91 tonewheels are generated at startup, and vibrato, reverb, percussion and Leslie are algorithmic; no PCM samples or impulse responses"
+}
